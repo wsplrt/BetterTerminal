@@ -99,8 +99,7 @@ mod registry {
     use super::{CONSOLE_CLSID, TERMINAL_CLSID, UNDECIDED};
     use std::path::Path;
     use windows::core::PCWSTR;
-    use windows::Win32::Foundation::WIN32_ERROR;
-    use windows::Win32::System::Registry::{
+        use windows::Win32::System::Registry::{
         HKEY, HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RegCloseKey, RegCreateKeyW, RegDeleteTreeW, RegOpenKeyW,
         RegQueryValueExW, RegSetValueExW, REG_VALUE_TYPE,
     };
@@ -276,11 +275,13 @@ mod server {
     use better_term::Owned;
     use std::fs::File;
     use futures::channel::mpsc::UnboundedSender;
+    use windows::core as windows_core;
     use windows::core::{implement, interface, IUnknown, Ref, BOOL, GUID, HRESULT, Result as WinResult};
+    use std::boxed::Box;
     use windows::Win32::Foundation::{
-        CLASS_E_NOAGGREGATION, DuplicateHandle, DUPLICATE_SAME_ACCESS, E_INVALIDARG, GetCurrentProcess, HANDLE,
-        S_OK,
+        CLASS_E_NOAGGREGATION, DuplicateHandle, DUPLICATE_SAME_ACCESS, E_INVALIDARG, HANDLE, S_OK,
     };
+    use windows::Win32::System::Threading::GetCurrentProcess;
     use windows::Win32::System::Com::{
         CoInitializeEx, CoRegisterClassObject, IClassFactory, IClassFactory_Impl, CLSCTX_LOCAL_SERVER, COINIT_MULTITHREADED,
         REGCLS_MULTIPLEUSE,
@@ -308,7 +309,7 @@ mod server {
     /// What Windows Terminal before 1.22 asks for: the console made the pipes.
     #[interface("AA6B364F-4A50-4176-9002-0AE755E7B5EF")]
     unsafe trait ITerminalHandoff2: IUnknown {
-        fn EstablishPtyHandoff(
+        unsafe fn EstablishPtyHandoff(
             &self,
             input: HANDLE,
             output: HANDLE,
@@ -323,7 +324,7 @@ mod server {
     /// The current version: the terminal makes the pipes and hands them back.
     #[interface("6F23DA90-15C5-4203-9DB0-64E73F1B1B00")]
     unsafe trait ITerminalHandoff3: IUnknown {
-        fn EstablishPtyHandoff(
+        unsafe fn EstablishPtyHandoff(
             &self,
             input: *mut HANDLE,
             output: *mut HANDLE,
@@ -411,7 +412,7 @@ mod server {
     }
 
     impl ITerminalHandoff3_Impl for Handoff_Impl {
-        fn EstablishPtyHandoff(
+        unsafe fn EstablishPtyHandoff(
             &self,
             input: *mut HANDLE,
             output: *mut HANDLE,
@@ -452,7 +453,7 @@ mod server {
     }
 
     impl ITerminalHandoff2_Impl for Handoff_Impl {
-        fn EstablishPtyHandoff(
+        unsafe fn EstablishPtyHandoff(
             &self,
             input: HANDLE,
             output: HANDLE,
@@ -492,7 +493,7 @@ mod server {
             if iid.is_null() || object.is_null() {
                 return Err(E_INVALIDARG);
             }
-            let handoff: IUnknown = Handoff(self.0.clone()).into();
+            let handoff: IUnknown = Handoff { tx: self.0.clone() }.into();
             // SAFETY: `iid` and `object` were checked above and come from COM.
             unsafe { handoff.query(&*iid, object) }.ok()
         }

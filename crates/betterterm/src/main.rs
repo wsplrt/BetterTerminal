@@ -22,6 +22,7 @@ use futures::StreamExt as _;
 use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use better_ui::look::{self, ThemePref};
+use crate::state::State;
 
 /// The `--lang` rustyfiles started us with (the language setting's "Automatic" falls back to it).
 pub static LANG_ARG: OnceLock<Option<String>> = OnceLock::new();
