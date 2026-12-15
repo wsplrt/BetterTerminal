@@ -277,6 +277,8 @@ impl Workspace {
     }
 
     fn new_terminal(&mut self, shell: Option<ShellProfile>, cwd: Option<PathBuf>, window: &mut Window, cx: &mut Context<Self>) -> Box<dyn PaneItem> {
+        // a caller that names no shell (a new tab, a split-free open) starts the one Settings › Default shell names
+        let shell = shell.or_else(|| shells::default_shell(cx));
         let cwd = cwd.or_else(|| self.active_terminal(cx).and_then(|t| t.read(cx).cwd()));
         let (item, made) = make_terminal(SpawnOptions { shell, cwd, ..Default::default() }, window, cx);
         self.adopt(made, window, cx);
@@ -1050,17 +1052,6 @@ impl Workspace {
         let cwd: SharedString = t.and_then(|t| t.cwd()).map(|p| p.display().to_string()).unwrap_or_default().into();
         let grid: Option<SharedString> = t.and_then(|t| t.grid_size()).map(|(c, r)| format!("{c}×{r}").into());
         let exited = t.is_some_and(|t| t.exited().is_some());
-        let backdrop: SharedString = if self.glass.shown() {
-            t!("HyperGlass").into()
-        } else if let Some(why) = self.glass.failure() {
-            format!("{} · {why}", t!("Mica")).into()
-        } else {
-            match theme.look.material {
-                WindowBackgroundAppearance::MicaBackdrop | WindowBackgroundAppearance::MicaAltBackdrop => t!("Mica").into(),
-                WindowBackgroundAppearance::Blurred => t!("Acrylic").into(),
-                _ => t!("Solid").into(),
-            }
-        };
         let dot = || div().size(px(3.)).rounded_full().bg(p.text_tertiary).opacity(0.6);
         div()
             .flex()
@@ -1092,13 +1083,7 @@ impl Workspace {
                     .child(div().truncate().child(cwd)),
             )
             .child(
-                div()
-                    .flex()
-                    .flex_none()
-                    .items_center()
-                    .gap(px(8.))
-                    .when_some(grid, |d, g| d.child(g).child(dot()))
-                    .child(backdrop),
+                div().flex().flex_none().items_center().when_some(grid, |d, g| d.child(g)),
             )
             .into_any_element()
     }

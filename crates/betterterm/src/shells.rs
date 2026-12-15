@@ -31,6 +31,16 @@ pub fn list(cx: &App) -> &[ShellProfile] {
     cx.try_global::<Shells>().map(|s| s.list.as_slice()).unwrap_or_default()
 }
 
+/// The shell a new tab starts: the one the settings name, else the first one found. The detected list wins over
+/// re-detecting, so the id the settings page offered is the profile that runs; an empty id means the best shell.
+pub fn default_shell(cx: &App) -> Option<ShellProfile> {
+    let id = better_ui::Settings::get(cx).default_shell.clone();
+    if id.is_empty() {
+        return list(cx).first().cloned();
+    }
+    list(cx).iter().find(|s| s.id == id).cloned().or_else(|| better_term::pick_shell(&id))
+}
+
 /// The shell that a new tab starts: the one the settings name, else the first one found.
 pub fn default_id(cx: &App) -> String {
     let id = better_ui::Settings::get(cx).default_shell.clone();

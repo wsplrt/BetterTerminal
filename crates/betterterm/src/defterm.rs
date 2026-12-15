@@ -212,7 +212,7 @@ mod registry {
             let Some(server) = create_subkey(class.0, r"LocalServer32") else {
                 return Err("could not create the handoff server key".to_string());
             };
-            let quoted = format!("\"{}\"", exe.display());
+            let quoted = format!("\"{}\" -Embedding", exe.display());
             set_str(server.0, "", &quoted)?;
             let Some(startup) = create_subkey(HKEY_CURRENT_USER, STARTUP) else {
                 return Err("could not create the console startup key".to_string());
@@ -287,6 +287,7 @@ mod server {
         REGCLS_MULTIPLEUSE,
     };
     use windows::Win32::System::Pipes::CreatePipe;
+    use windows::Win32::UI::WindowsAndMessages::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
 
     /// `TERMINAL_STARTUP_INFO` from microsoft/terminal's ITerminalHandoff.idl.
     #[repr(C)]
@@ -574,8 +575,16 @@ mod server {
                     log::warn!("could not register the default-terminal class");
                     return;
                 }
+                // COM hands the class object over through the registering thread's message queue, so pump it.
                 loop {
-                    std::thread::park();
+                    let mut msg: MSG = unsafe { std::mem::zeroed() };
+                    if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                        // WM_QUIT: nothing left to pump, but the class object stays registered
+                        std::thread::park();
+                        continue;
+                    }
+                    let _ = TranslateMessage(&msg);
+                    let _ = DispatchMessageW(&msg);
                 }
             });
     }

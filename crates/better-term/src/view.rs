@@ -207,6 +207,8 @@ impl TerminalView {
             crate::clip::clean_old_pastes();
         });
 
+        // an explicit profile (a new tab the user picked a shell for, or a restored one) wins; otherwise the
+        // Settings page's "default shell" decides, and an empty one means the best shell found
         let shell = opts.shell.clone().or_else(|| pick_shell(&Settings::get(cx).default_shell));
         let title: SharedString = handoff
             .as_ref()

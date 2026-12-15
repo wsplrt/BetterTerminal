@@ -69,6 +69,13 @@ fn main() {
     };
     // an update moved the exe: point the registered class at the new path
     defterm::ensure_registration();
+    // a running copy receives consoles handed over to it; a copy COM started registers before the
+    // activation call that follows, then opens a window only when a console arrives. The queue
+    // holds them until a tab can take them.
+    #[allow(unused_mut)]
+    let (handoff_tx, mut handoff_rx) = futures::channel::mpsc::unbounded::<(better_term::Pty, Option<String>)>();
+    // register the handoff class before COM's activation call can arrive
+    defterm::listen(handoff_tx);
 
     gpui_kit::application().with_assets(Assets).run(move |cx| {
         // Better Sans (Cal Sans UI, renamed), embedded so it need not be installed
@@ -99,11 +106,6 @@ fn main() {
         })
         .detach();
 
-        // a running copy receives consoles handed over to it; a copy COM started registers before the
-        // activation call that follows, then opens a window only when a console arrives. The queue
-        // holds them until a tab can take them.
-        let (handoff_tx, mut handoff_rx) = futures::channel::mpsc::unbounded::<(better_term::Pty, Option<String>)>();
-        defterm::listen(handoff_tx);
         #[cfg(windows)]
         {
             cx.spawn(async move |cx| {
