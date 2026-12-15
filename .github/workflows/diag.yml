@@ -26,8 +26,8 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git checkout -b diag-logs
+          git checkout -B diag-logs
           cp build.log diag-logs.txt
           git add diag-logs.txt
           git commit -m "Windows build log" || exit 0
-          git push origin HEAD:refs/heads/diag-logs
+          git push --force origin HEAD:refs/heads/diag-logs

@@ -12,7 +12,7 @@ use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::sync::FairMutex;
 use alacritty_terminal::term::{Config, Osc52, Term};
-use alacritty_terminal::vte::ansi::CursorStyle;
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle};
 use futures::channel::mpsc::{UnboundedReceiver, UnboundedSender, unbounded};
 
 #[cfg(windows)]
@@ -142,7 +142,7 @@ impl Engine {
     /// handles are already ours, so only the engine's side is built here.
     #[cfg(windows)]
     pub fn attach(
-        pty: conpty::Spawned,
+        pty: crate::conpty::Spawned,
         size: GridSize,
         cell_px: (u16, u16),
         theme: Option<better_ui::TerminalColors>,
@@ -150,7 +150,7 @@ impl Engine {
         let (tx, rx) = unbounded();
         let shared = Arc::new(Shared { theme: Mutex::new(theme), cell_px: Mutex::new(cell_px), ..Default::default() });
         let listener = Listener(tx.clone(), Some(shared.clone()));
-        let config = config(DEFAULT_SCROLLBACK, CursorStyle::Block);
+        let config = config(DEFAULT_SCROLLBACK, CursorStyle { shape: CursorShape::Block, blinking: false });
         let term = Arc::new(FairMutex::new(Term::new(config, &size, listener.clone())));
         let io = Io::attach(pty, term.clone(), listener, tx, shared.clone())?;
         Ok((Engine { term, shared, io, size }, rx))
@@ -216,7 +216,7 @@ mod win {
     use windows::Win32::System::Threading::{CreateEventW, GetExitCodeProcess, INFINITE, WaitForSingleObject};
 
     use super::{EngineEvent, GridSize, Launch, Listener, Shared};
-    use crate::conpty::{self, Console, Owned};
+    use crate::conpty::{self, Owned};
     use crate::osc::{Found, OscScanner};
 
     /// Bytes read from ConPTY at a time.
