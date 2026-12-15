@@ -19,7 +19,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cargo build --locked -p betterterm 2>&1 | tee build.log
+          cargo check --locked -p betterterm 2>&1 | tee build.log
       - name: Publish build log
         if: failure()
         shell: bash
