@@ -1,0 +1,53 @@
+name: CI
+
+# Clippy, tests and both release builds on every push to main and every pull request.
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  test:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: test
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Test
+        run: cargo test --workspace --locked
+
+  build:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x64
+          # Windows on ARM: cross-compiled on the x64 runner, so built but not tested (the tests above cover the code)
+          - target: aarch64-pc-windows-msvc
+            arch: arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Release build
+        run: cargo build --release --locked -p betterterm --target ${{ matrix.target }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: betterterm-${{ matrix.arch }}
+          path: |
+            target/${{ matrix.target }}/release/betterterm.exe
+            target/${{ matrix.target }}/release/conpty.dll
+            target/${{ matrix.target }}/release/OpenConsole.exe
+          if-no-files-found: error

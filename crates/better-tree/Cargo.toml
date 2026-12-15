@@ -1,0 +1,17 @@
+[package]
+name = "better-tree"
+description = "betterterm's VS Code-like file tree sidebar"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[dependencies]
+gpui-kit.workspace = true
+better-ui.workspace = true
+log.workspace = true
+futures.workspace = true
+notify.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true

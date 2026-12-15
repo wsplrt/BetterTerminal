@@ -1,0 +1,92 @@
+name: Release
+
+# Push a tag like v0.1.0: builds betterterm for x64 and arm64 and publishes a GitHub release with, for each:
+# - the zip and its SHA-256. rustyfiles installs the add-on from it (its id is "betterterm", so betterterm.exe is at the top
+#   of the zip, with the ConPTY it runs shells on next to it), checking the SHA-256 against its addons.json. The zip also
+#   runs from any folder.
+# - the standalone installer, packed with Velopack: betterterm-win-Setup.exe (x64) and betterterm-win-arm64-Setup.exe, with
+#   the packages and the releases.<channel>.json an installed copy updates from (src/update.rs). ARM64 is a channel of its
+#   own, win-arm64, so each architecture only ever takes its own build.
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    strategy:
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            arch: x64
+            rid: win-x64
+            channel: win
+          - target: aarch64-pc-windows-msvc
+            arch: arm64
+            rid: win-arm64
+            channel: win-arm64
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Version matches the tag
+        shell: pwsh
+        run: |
+          $v = '${{ github.ref_name }}'.TrimStart('v')
+          $crate = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
+          if ($v -ne $crate) { throw "tag $v but Cargo.toml says $crate" }
+      - name: Build
+        run: cargo build --release --locked -p betterterm --target ${{ matrix.target }}
+      - name: Zip
+        shell: pwsh
+        run: |
+          $v = '${{ github.ref_name }}'.TrimStart('v')
+          $out = 'target/${{ matrix.target }}/release'
+          New-Item -ItemType Directory pack | Out-Null
+          Copy-Item "$out/betterterm.exe", "$out/conpty.dll", "$out/OpenConsole.exe", LICENSE, README.md, THIRD-PARTY-NOTICES.md pack
+          $zip = "betterterm-$v-${{ matrix.arch }}.zip"
+          Compress-Archive -Path pack/* -DestinationPath $zip
+          # (one LF-ended line, the way `sha256sum -c` reads it)
+          [IO.File]::WriteAllText("$PWD/$zip.sha256", (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower() + "  $zip`n")
+      - name: Install vpk
+        # the same version as the velopack crate in Cargo.toml
+        run: dotnet tool install -g vpk --version 1.2.161
+      - name: Previous release (for delta updates)
+        # (there is none before the first release with an installer: that one is packed without a delta)
+        continue-on-error: true
+        run: vpk download github -c ${{ matrix.channel }} -o Releases --repoUrl https://github.com/${{ github.repository }} --token ${{ github.token }}
+      - name: Pack the installer
+        shell: pwsh
+        run: |
+          $v = '${{ github.ref_name }}'.TrimStart('v')
+          vpk pack -u betterterm -v $v -r ${{ matrix.rid }} -c ${{ matrix.channel }} -o Releases -p pack -e betterterm.exe --packTitle BetterTerminal --packAuthors "Özer Güzel" -i crates/betterterm/assets/betterterm.ico
+          # what goes into the release: the installer, this version's packages and the feed (not Velopack's own
+          # portable zip: the zip above is the portable one)
+          New-Item -ItemType Directory out | Out-Null
+          Copy-Item betterterm-*.zip*, Releases/*-Setup.exe, "Releases/betterterm-$v-*.nupkg", Releases/releases.*.json out
+          Get-ChildItem out | ForEach-Object { "$($_.Name) $($_.Length)" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.arch }}
+          path: out/*
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          v="${GITHUB_REF_NAME#v}"
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --title "BetterTerminal $v" --notes "BetterTerminal $v (experimental). On its own: run betterterm-win-Setup.exe (betterterm-win-arm64-Setup.exe on ARM), which installs it for you and keeps it up to date. With rustyfiles: Settings > Add-ons. The zip runs from any folder." *
