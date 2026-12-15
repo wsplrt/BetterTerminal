@@ -520,7 +520,7 @@ mod server {
     ) -> HRESULT {
         let obj = object_of(this);
         hresult((|| {
-            let signal = file(own(signal)?);
+            let signal = std::sync::Mutex::new(file(own(signal)?));
             let reference = own(reference)?;
             let server = own(server)?;
             let client = own(client)?;
