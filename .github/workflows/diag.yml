@@ -1,0 +1,35 @@
+# Temporary diagnostics: builds the release profile and publishes the compiler output to a branch,
+# because runner logs are not readable after a run completes.
+name: diag
+on:
+  push:
+    tags: ["diag-*"]
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: diag-x64
+      - name: Build
+        shell: pwsh
+        run: |
+          cargo build --release --locked -p betterterm --target x86_64-pc-windows-msvc 2>&1 | Tee-Object -FilePath build.log
+          exit $LASTEXITCODE
+      - name: Publish log
+        if: always()
+        shell: pwsh
+        run: |
+          git config user.email "wsplrt+diag@users.noreply.github.com"
+          git config user.name "BetterTerminal diag"
+          git checkout -B diag-logs
+          Copy-Item build.log diag-logs.txt -Force
+          git add diag-logs.txt
+          git commit -m "build log for $env:GITHUB_REF_NAME" --allow-empty
+          git push origin diag-logs

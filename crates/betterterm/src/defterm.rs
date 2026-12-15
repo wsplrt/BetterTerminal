@@ -578,13 +578,18 @@ mod server {
                 // COM hands the class object over through the registering thread's message queue, so pump it.
                 loop {
                     let mut msg: MSG = unsafe { std::mem::zeroed() };
-                    if !GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                    // SAFETY: a zeroed MSG is a valid message descriptor; the queue fills it.
+                    let received = unsafe { GetMessageW(&mut msg, None, 0, 0) }.as_bool();
+                    if !received {
                         // WM_QUIT: nothing left to pump, but the class object stays registered
                         std::thread::park();
                         continue;
                     }
-                    let _ = TranslateMessage(&msg);
-                    let _ = DispatchMessageW(&msg);
+                    // SAFETY: msg is a message just removed from the queue.
+                    unsafe {
+                        let _ = TranslateMessage(&msg);
+                        let _ = DispatchMessageW(&msg);
+                    }
                 }
             });
     }
