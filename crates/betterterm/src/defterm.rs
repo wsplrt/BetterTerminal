@@ -275,9 +275,7 @@ mod server {
     use better_term::Owned;
     use std::fs::File;
     use futures::channel::mpsc::UnboundedSender;
-    use windows::core as windows_core;
     use windows::core::{implement, interface, IUnknown, Ref, BOOL, GUID, HRESULT, Result as WinResult};
-    use std::boxed::Box;
     use windows::Win32::Foundation::{
         CLASS_E_NOAGGREGATION, DuplicateHandle, DUPLICATE_SAME_ACCESS, E_INVALIDARG, HANDLE, S_OK,
     };

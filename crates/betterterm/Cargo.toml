@@ -34,6 +34,7 @@ velopack.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
+windows-core = "0.62"
 rf-glass = { workspace = true, optional = true }
 
 [build-dependencies]
