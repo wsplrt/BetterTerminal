@@ -94,6 +94,7 @@ pub fn listen(tx: UnboundedSender<(better_term::Pty, Option<String>)>) {
 }
 
 #[cfg(windows)]
+#[allow(unsafe_op_in_unsafe_fn)]
 mod registry {
     use super::{CONSOLE_CLSID, TERMINAL_CLSID, UNDECIDED};
     use std::path::Path;
@@ -266,7 +267,6 @@ mod registry {
 #[cfg(windows)]
 #[allow(non_snake_case, clippy::too_many_arguments)]
 mod server {
-    use super::*;
     use std::ffi::c_void;
     use std::io::Write;
     use std::os::windows::io::FromRawHandle;
@@ -368,12 +368,12 @@ mod server {
 
     unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
         let obj = object_of(this);
-        obj.refcount.fetch_add(1, Ordering::Relaxed) + 1
+        (*obj).refcount.fetch_add(1, Ordering::Relaxed) + 1
     }
 
     unsafe extern "system" fn release(this: *mut c_void) -> u32 {
         let obj = object_of(this);
-        let remaining = obj.refcount.fetch_sub(1, Ordering::Release) - 1;
+        let remaining = (*obj).refcount.fetch_sub(1, Ordering::Release) - 1;
         if remaining == 0 {
             std::sync::atomic::fence(Ordering::Acquire);
             drop(Box::from_raw(obj));
@@ -436,7 +436,7 @@ mod server {
     /// A console Windows handed over: resizes travel over its signal pipe, as ConPTY writes them. The
     /// reference and server handles keep the console alive until the session drops.
     struct HandedConsole {
-        signal: File,
+        signal: std::sync::Mutex<File>,
         _reference: Owned,
         _server: Owned,
     }
@@ -446,7 +446,9 @@ mod server {
             // PTY_SIGNAL_RESIZE_WINDOW, then the width and height.
             let packet = [8_u16, cols, rows];
             let bytes: Vec<u8> = packet.iter().flat_map(|value| value.to_le_bytes()).collect();
-            let _ = self.signal.write_all(&bytes);
+            if let Ok(mut signal) = self.signal.lock() {
+                let _ = signal.write_all(&bytes);
+            }
         }
 
         fn close(&self) {}
@@ -483,7 +485,7 @@ mod server {
             // The console reads what we type from one pipe and writes its output to the other.
             let (console_input, our_input) = pipe()?;
             let (our_output, console_output) = pipe()?;
-            let signal = file(own(signal)?);
+            let signal = std::sync::Mutex::new(file(own(signal)?));
             let reference = own(reference)?;
             let server = own(server)?;
             let client = own(client)?;
@@ -495,7 +497,7 @@ mod server {
                 input: our_input,
                 process: client,
             };
-            adopt(&obj.tx, pty, (!title.is_empty()).then_some(title));
+            adopt(&(*obj).tx, pty, (!title.is_empty()).then_some(title));
             // COM takes these two and closes them once they are marshaled.
             unsafe {
                 *input = console_input.into_raw_handle();
@@ -530,7 +532,7 @@ mod server {
                 input: own(input)?,
                 process: client,
             };
-            adopt(&obj.tx, pty, (!title.is_empty()).then_some(title));
+            adopt(&(*obj).tx, pty, (!title.is_empty()).then_some(title));
             Ok(())
         })())
     }

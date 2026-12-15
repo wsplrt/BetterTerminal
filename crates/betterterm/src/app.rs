@@ -104,7 +104,7 @@ pub enum Start {
 }
 
 impl Workspace {
-    fn build(start: Start, state: State, handoff: Option<(better_term::Pty, Option<String>)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn build(start: Start, state: State, handoff: Option<(better_term::Pty, Option<String>)>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let home = home();
         let (cwd, layout) = match start {
             Start::Folder(cwd) => (cwd.filter(|p| p.is_dir()), None),
