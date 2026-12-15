@@ -287,7 +287,7 @@ mod server {
         REGCLS_MULTIPLEUSE,
     };
     use windows::Win32::System::Pipes::CreatePipe;
-    use windows::Win32::UI::WindowsAndMessages::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
+    use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, TranslateMessage};
 
     /// `TERMINAL_STARTUP_INFO` from microsoft/terminal's ITerminalHandoff.idl.
     #[repr(C)]
