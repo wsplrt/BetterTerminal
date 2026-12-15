@@ -69,13 +69,12 @@ pub fn set_enabled(enabled: bool) -> Result<(), String> {
 }
 
 /// The toggle behind the settings switch and the command palette.
-pub fn toggle(cx: &mut App) {
+pub fn toggle(_cx: &mut App) {
     let enabled = !status().enabled;
     match set_enabled(enabled) {
         Ok(()) => log::info!("default terminal {}", if enabled { "enabled" } else { "disabled" }),
         Err(error) => log::warn!("{error}"),
     }
-    cx.notify();
 }
 
 /// Points the registered class at the current exe after an update moved it.
@@ -123,7 +122,7 @@ mod registry {
     }
 
     unsafe fn open_existing(root: HKEY, path: &str) -> Option<Key> {
-        let mut key: HKEY = std::ptr::null_mut();
+        let mut key = HKEY(std::ptr::null_mut());
         let path = wide(path);
         if RegOpenKeyW(root, PCWSTR(path.as_ptr()), &mut key).is_ok() {
             Some(Key(key))
@@ -133,7 +132,7 @@ mod registry {
     }
 
     unsafe fn create_subkey(root: HKEY, path: &str) -> Option<Key> {
-        let mut key: HKEY = std::ptr::null_mut();
+        let mut key = HKEY(std::ptr::null_mut());
         let path = wide(path);
         if RegCreateKeyW(root, PCWSTR(path.as_ptr()), &mut key).is_ok() {
             Some(Key(key))
@@ -149,7 +148,7 @@ mod registry {
         if error.is_ok() {
             Ok(())
         } else {
-            Err(format!("RegSetValueExW: {error}"))
+            Err(format!("RegSetValueExW: {error:?}"))
         }
     }
 
@@ -271,13 +270,16 @@ mod server {
     use std::ffi::c_void;
     use std::io::Write;
     use std::os::windows::io::FromRawHandle;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::Arc;
     use better_term::Owned;
     use std::fs::File;
     use futures::channel::mpsc::UnboundedSender;
-    use windows::core::{implement, interface, IUnknown, Ref, BOOL, GUID, HRESULT, Result as WinResult};
+    use windows::core::{
+        implement, IUnknown, IUnknown_Vtbl, Interface, Ref, BOOL, GUID, HRESULT, Result as WinResult,
+    };
     use windows::Win32::Foundation::{
-        CLASS_E_NOAGGREGATION, DuplicateHandle, DUPLICATE_SAME_ACCESS, E_INVALIDARG, HANDLE, S_OK,
+        CLASS_E_NOAGGREGATION, DuplicateHandle, DUPLICATE_SAME_ACCESS, E_INVALIDARG, E_NOINTERFACE, HANDLE, S_OK,
     };
     use windows::Win32::System::Threading::GetCurrentProcess;
     use windows::Win32::System::Com::{
@@ -304,34 +306,86 @@ mod server {
         show_window: u16,
     }
 
-    /// What Windows Terminal before 1.22 asks for: the console made the pipes.
-    #[interface("AA6B364F-4A50-4176-9002-0AE755E7B5EF")]
-    unsafe trait ITerminalHandoff2: IUnknown {
-        unsafe fn EstablishPtyHandoff(
-            &self,
-            input: HANDLE,
-            output: HANDLE,
-            signal: HANDLE,
-            reference: HANDLE,
-            server: HANDLE,
-            client: HANDLE,
-            startup_info: TerminalStartupInfo,
-        ) -> HRESULT;
+    /// The vtable of `ITerminalHandoff3`: the terminal makes the pipes and gets the console ends back.
+    #[repr(C)]
+    struct Vtbl3 {
+        base__: IUnknown_Vtbl,
+        establish: unsafe extern "system" fn(*mut c_void, *mut HANDLE, *mut HANDLE, HANDLE, HANDLE, HANDLE, HANDLE, *const TerminalStartupInfo)
+            -> HRESULT,
     }
 
-    /// The current version: the terminal makes the pipes and hands them back.
-    #[interface("6F23DA90-15C5-4203-9DB0-64E73F1B1B00")]
-    unsafe trait ITerminalHandoff3: IUnknown {
-        unsafe fn EstablishPtyHandoff(
-            &self,
-            input: *mut HANDLE,
-            output: *mut HANDLE,
-            signal: HANDLE,
-            reference: HANDLE,
-            server: HANDLE,
-            client: HANDLE,
-            startup_info: *const TerminalStartupInfo,
-        ) -> HRESULT;
+    /// The vtable of `ITerminalHandoff2`: the console already made the pipes.
+    #[repr(C)]
+    struct Vtbl2 {
+        base__: IUnknown_Vtbl,
+        establish: unsafe extern "system" fn(*mut c_void, HANDLE, HANDLE, HANDLE, HANDLE, HANDLE, HANDLE, TerminalStartupInfo)
+            -> HRESULT,
+    }
+
+    static VTBL3: Vtbl3 = Vtbl3 {
+        base__: IUnknown_Vtbl { QueryInterface: query_interface, AddRef: add_ref, Release: release },
+        establish: establish3,
+    };
+    static VTBL2: Vtbl2 = Vtbl2 {
+        base__: IUnknown_Vtbl { QueryInterface: query_interface, AddRef: add_ref, Release: release },
+        establish: establish2,
+    };
+
+    /// One handed-over console. The interface pointers are the two vtable fields, so the object can be
+    /// recovered from any of them by walking back to the start of the allocation.
+    #[repr(C)]
+    struct Handoff {
+        vtables: (&'static Vtbl3, &'static Vtbl2),
+        refcount: AtomicUsize,
+        tx: UnboundedSender<(better_term::Pty, Option<String>)>,
+    }
+
+    /// The object a COM interface pointer belongs to. `this` points at one of its vtable fields.
+    unsafe fn object_of(this: *mut c_void) -> *mut Handoff {
+        let vtable = *(this as *const *const u8);
+        let slots = if vtable == core::ptr::addr_of!(VTBL3) as *const u8 { 1 } else { 2 };
+        (this as *mut *const u8).sub(slots) as *mut Handoff
+    }
+
+    unsafe extern "system" fn query_interface(this: *mut c_void, iid: *const GUID, out: *mut *mut c_void) -> HRESULT {
+        if iid.is_null() || out.is_null() {
+            return E_INVALIDARG;
+        }
+        let vtable = *(this as *const *const u8);
+        let is3 = vtable == core::ptr::addr_of!(VTBL3) as *const u8;
+        let matches = *iid == GUID::from_u128(0x00000000_0000_0000_c000_000000000046)
+            || (is3 && *iid == GUID::from_u128(0x6F23DA90_15C5_4203_9DB0_64E73F1B1B00))
+            || (!is3 && *iid == GUID::from_u128(0xAA6B364F_4A50_4176_9002_0AE755E7B5EF));
+        if matches {
+            *out = this;
+            add_ref(this);
+            S_OK
+        } else {
+            *out = std::ptr::null_mut();
+            E_NOINTERFACE
+        }
+    }
+
+    unsafe extern "system" fn add_ref(this: *mut c_void) -> u32 {
+        let obj = object_of(this);
+        obj.refcount.fetch_add(1, Ordering::Relaxed) + 1
+    }
+
+    unsafe extern "system" fn release(this: *mut c_void) -> u32 {
+        let obj = object_of(this);
+        let remaining = obj.refcount.fetch_sub(1, Ordering::Release) - 1;
+        if remaining == 0 {
+            std::sync::atomic::fence(Ordering::Acquire);
+            drop(Box::from_raw(obj));
+        }
+        remaining
+    }
+
+    /// A COM object that answers both handoff versions.
+    fn new_handoff(tx: UnboundedSender<(better_term::Pty, Option<String>)>) -> IUnknown {
+        let obj = Box::into_raw(Box::new(Handoff { vtables: (&VTBL3, &VTBL2), refcount: AtomicUsize::new(1), tx }));
+        // SAFETY: the pointer addresses the first vtable field of the object, which is its interface pointer.
+        unsafe { IUnknown::from_raw(&(*obj).vtables.0 as *const _ as *mut c_void) }
     }
 
     /// Reads a BSTR without taking it: COM frees it after the call.
@@ -362,6 +416,12 @@ mod server {
             )?;
             Ok(Owned(copy))
         }
+    }
+
+    /// A handle we own, as a file COM can be closed with.
+    fn file(handle: Owned) -> File {
+        // SAFETY: the handle is valid and owned; `File` closes it when dropped.
+        unsafe { File::from_raw_handle(handle.into_raw_handle().0) }
     }
 
     fn pipe() -> WinResult<(Owned, Owned)> {
@@ -404,80 +464,75 @@ mod server {
         }
     }
 
-    #[implement(ITerminalHandoff3, ITerminalHandoff2)]
-    struct Handoff {
-        tx: UnboundedSender<(better_term::Pty, Option<String>)>,
-    }
-
-    impl ITerminalHandoff3_Impl for Handoff_Impl {
-        unsafe fn EstablishPtyHandoff(
-            &self,
-            input: *mut HANDLE,
-            output: *mut HANDLE,
-            signal: HANDLE,
-            reference: HANDLE,
-            server: HANDLE,
-            client: HANDLE,
-            startup_info: *const TerminalStartupInfo,
-        ) -> HRESULT {
-            if input.is_null() || output.is_null() || startup_info.is_null() {
-                return E_INVALIDARG;
+    /// `ITerminalHandoff3::EstablishPtyHandoff`: create the pipes, hand the console over, return theirs.
+    unsafe extern "system" fn establish3(
+        this: *mut c_void,
+        input: *mut HANDLE,
+        output: *mut HANDLE,
+        signal: HANDLE,
+        reference: HANDLE,
+        server: HANDLE,
+        client: HANDLE,
+        startup_info: *const TerminalStartupInfo,
+    ) -> HRESULT {
+        let obj = object_of(this);
+        if input.is_null() || output.is_null() || startup_info.is_null() {
+            return E_INVALIDARG;
+        }
+        hresult((|| {
+            // The console reads what we type from one pipe and writes its output to the other.
+            let (console_input, our_input) = pipe()?;
+            let (our_output, console_output) = pipe()?;
+            let signal = file(own(signal)?);
+            let reference = own(reference)?;
+            let server = own(server)?;
+            let client = own(client)?;
+            // SAFETY: OpenConsole passes a valid TERMINAL_STARTUP_INFO for the call.
+            let title = unsafe { read_bstr((*startup_info).title) };
+            let pty = better_term::Pty {
+                console: Arc::new(HandedConsole { signal, _reference: reference, _server: server }),
+                output: our_output,
+                input: our_input,
+                process: client,
+            };
+            adopt(&obj.tx, pty, (!title.is_empty()).then_some(title));
+            // COM takes these two and closes them once they are marshaled.
+            unsafe {
+                *input = console_input.into_raw_handle();
+                *output = console_output.into_raw_handle();
             }
-            hresult((|| {
-                // The console reads what we type from one pipe and writes its output to the other.
-                let (console_input, our_input) = pipe()?;
-                let (our_output, console_output) = pipe()?;
-                let signal = File::from_raw_handle(own(signal)?.into_raw_handle());
-                let reference = own(reference)?;
-                let server = own(server)?;
-                let client = own(client)?;
-                // SAFETY: OpenConsole passes a valid TERMINAL_STARTUP_INFO for the call.
-                let title = unsafe { read_bstr((*startup_info).title) };
-                let pty = better_term::Pty {
-                    console: Arc::new(HandedConsole { signal, _reference: reference, _server: server }),
-                    output: our_output,
-                    input: our_input,
-                    process: client,
-                };
-                adopt(&self.tx, pty, (!title.is_empty()).then_some(title));
-                // COM takes these two and closes them once they are marshaled.
-                unsafe {
-                    *input = console_input.into_raw_handle();
-                    *output = console_output.into_raw_handle();
-                }
-                Ok(())
-            })())
-        }
+            Ok(())
+        })())
     }
 
-    impl ITerminalHandoff2_Impl for Handoff_Impl {
-        unsafe fn EstablishPtyHandoff(
-            &self,
-            input: HANDLE,
-            output: HANDLE,
-            signal: HANDLE,
-            reference: HANDLE,
-            server: HANDLE,
-            client: HANDLE,
-            startup_info: TerminalStartupInfo,
-        ) -> HRESULT {
-            hresult((|| {
-                let signal = File::from_raw_handle(own(signal)?.into_raw_handle());
-                let reference = own(reference)?;
-                let server = own(server)?;
-                let client = own(client)?;
-                // SAFETY: OpenConsole passes a valid BSTR for the length of the call.
-                let title = unsafe { read_bstr(startup_info.title) };
-                let pty = better_term::Pty {
-                    console: Arc::new(HandedConsole { signal, _reference: reference, _server: server }),
-                    output: own(output)?,
-                    input: own(input)?,
-                    process: client,
-                };
-                adopt(&self.tx, pty, (!title.is_empty()).then_some(title));
-                Ok(())
-            })())
-        }
+    /// `ITerminalHandoff2::EstablishPtyHandoff`: the console already made the pipes; take copies.
+    unsafe extern "system" fn establish2(
+        this: *mut c_void,
+        input: HANDLE,
+        output: HANDLE,
+        signal: HANDLE,
+        reference: HANDLE,
+        server: HANDLE,
+        client: HANDLE,
+        startup_info: TerminalStartupInfo,
+    ) -> HRESULT {
+        let obj = object_of(this);
+        hresult((|| {
+            let signal = file(own(signal)?);
+            let reference = own(reference)?;
+            let server = own(server)?;
+            let client = own(client)?;
+            // SAFETY: OpenConsole passes a valid BSTR for the length of the call.
+            let title = unsafe { read_bstr(startup_info.title) };
+            let pty = better_term::Pty {
+                console: Arc::new(HandedConsole { signal, _reference: reference, _server: server }),
+                output: own(output)?,
+                input: own(input)?,
+                process: client,
+            };
+            adopt(&obj.tx, pty, (!title.is_empty()).then_some(title));
+            Ok(())
+        })())
     }
 
     #[implement(IClassFactory)]
@@ -486,14 +541,15 @@ mod server {
     impl IClassFactory_Impl for Factory_Impl {
         fn CreateInstance(&self, outer: Ref<IUnknown>, iid: *const GUID, object: *mut *mut c_void) -> WinResult<()> {
             if !outer.is_null() {
-                return Err(CLASS_E_NOAGGREGATION);
+                return Err(CLASS_E_NOAGGREGATION.into());
             }
             if iid.is_null() || object.is_null() {
-                return Err(E_INVALIDARG);
+                return Err(E_INVALIDARG.into());
             }
-            let handoff: IUnknown = Handoff { tx: self.0.clone() }.into();
-            // SAFETY: `iid` and `object` were checked above and come from COM.
-            unsafe { handoff.query(&*iid, object) }.ok()
+            let handoff = new_handoff(self.0.clone());
+            // SAFETY: the caller receives the one reference `handoff` holds.
+            unsafe { *object = Interface::into_raw(handoff) };
+            Ok(())
         }
 
         fn LockServer(&self, _lock: BOOL) -> WinResult<()> {

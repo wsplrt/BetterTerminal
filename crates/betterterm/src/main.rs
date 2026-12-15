@@ -102,7 +102,7 @@ fn main() {
         // a running copy receives consoles handed over to it; a copy COM started registers before the
         // activation call that follows, then opens a window only when a console arrives. The queue
         // holds them until a tab can take them.
-        let (handoff_tx, handoff_rx) = futures::channel::mpsc::unbounded::<(better_term::Pty, Option<String>)>();
+        let (handoff_tx, mut handoff_rx) = futures::channel::mpsc::unbounded::<(better_term::Pty, Option<String>)>();
         defterm::listen(handoff_tx);
         #[cfg(windows)]
         {
