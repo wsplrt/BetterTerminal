@@ -270,7 +270,7 @@ mod server {
     use std::ffi::c_void;
     use std::io::Write;
     use std::os::windows::io::FromRawHandle;
-    use std::sync::atomic::{AtomicUsize, Ordering};
+    use std::sync::atomic::{AtomicU32, Ordering};
     use std::sync::Arc;
     use better_term::Owned;
     use std::fs::File;
@@ -336,7 +336,7 @@ mod server {
     #[repr(C)]
     struct Handoff {
         vtables: (&'static Vtbl3, &'static Vtbl2),
-        refcount: AtomicUsize,
+        refcount: AtomicU32,
         tx: UnboundedSender<(better_term::Pty, Option<String>)>,
     }
 
@@ -383,7 +383,7 @@ mod server {
 
     /// A COM object that answers both handoff versions.
     fn new_handoff(tx: UnboundedSender<(better_term::Pty, Option<String>)>) -> IUnknown {
-        let obj = Box::into_raw(Box::new(Handoff { vtables: (&VTBL3, &VTBL2), refcount: AtomicUsize::new(1), tx }));
+        let obj = Box::into_raw(Box::new(Handoff { vtables: (&VTBL3, &VTBL2), refcount: AtomicU32::new(1), tx }));
         // SAFETY: the pointer addresses the first vtable field of the object, which is its interface pointer.
         unsafe { IUnknown::from_raw(&(*obj).vtables.0 as *const _ as *mut c_void) }
     }
